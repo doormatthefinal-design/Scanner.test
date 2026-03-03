@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PHP Pro Scanner</title>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <style>
+        :root { --accent: #00ff88; --dark: #121212; --panel: #1e1e1e; --blue: #007bff; }
+        body { font-family: 'Inter', system-ui, sans-serif; background: var(--dark); color: white; margin: 0; height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+        
+        /* Layout */
+        .app-container { display: flex; flex: 1; overflow: hidden; }
+        
+        /* Left: Camera Section */
+        .scanner-section { flex: 1.2; position: relative; background: #000; display: flex; flex-direction: column; border-right: 2px solid #333; }
+        #reader { width: 100% !important; height: 100% !important; border: none !important; }
+        #reader__dashboard { background: var(--panel) !important; padding: 10px !important; }
+        
+        /* Scanner Overlay */
+        .scan-overlay { position: absolute; top: 0; left: 0; width: 100%; padding: 15px; background: rgba(0,0,0,0.6); z-index: 10; display: flex; justify-content: space-between; align-items: center; box-sizing: border-box; }
+        .mode-badge { padding: 5px 12px; border-radius: 20px; font-size: 12px; font-weight: bold; text-transform: uppercase; }
+        .mode-checkout { background: var(--accent); color: black; }
+        .mode-capture { background: var(--blue); color: white; animation: pulse 1s infinite; }
+
+        /* Right: UI Section */
+        .ui-section { flex: 0.8; display: flex; flex-direction: column; background: var(--panel); min-width: 350px; }
+        .cart-header { padding: 20px; background: #252525; border-bottom: 1px solid #333; }
+        .total-price { font-size: 3rem; font-weight: 800; color: var(--accent); margin: 10px 0; }
+        
+        .item-list { flex: 1; overflow-y: auto; padding: 10px 20px; }
+        .item-row { display: flex; justify-content: space-between; padding: 15px 0; border-bottom: 1px solid #333; }
+
+        /* Inventory Sidebar */
+        #inventory-panel { 
+            position: fixed; right: -400px; top: 0; width: 380px; height: 100%; 
+            background: #252525; transition: 0.3s ease; z-index: 100; padding: 25px; 
+            box-shadow: -10px 0 30px rgba(0,0,0,0.5); box-sizing: border-box;
+        }
+        #inventory-panel.open { right: 0; }
+
+        /* Buttons & Inputs */
+        input { width: 100%; padding: 12px; margin: 10px 0; border-radius: 8px; border: 1px solid #444; background: #121212; color: white; font-size: 16px; box-sizing: border-box; }
+        .btn { padding: 15px; border-radius: 8px; border: none; font-weight: bold; cursor: pointer; font-size: 16px; margin-top: 10px; width: 100%; }
+        .btn-print { background: var(--accent); color: black; }
+        .btn-manage { background: #444; color: white; }
+        .btn-save { background: var(--blue); color: white; }
+
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+        @media print { body * { visibility: hidden; } #print-area, #print-area * { visibility: visible; } #print-area { position: absolute; top: 0; left: 0; width: 100%; } }
+    </style>
+</head>
+<body>
+
+<div class="app-container">
+    <div class="scanner-section">
+        <div class="scan-overlay">
+            <span id="status-label">System Active</span>
+            <div id="mode-indicator" class="mode-badge mode-checkout">Checkout Mode</div>
+        </div>
+        <div id="reader"></div>
+    </div>
+
+    <div class="ui-section">
+        <div class="cart-header">
+            <div style="color: #888; font-size: 14px;">TOTAL DUE</div>
+            <div class="total-price" id="grand-total">₱0.00</div>
+            <button class="btn btn-print" onclick="printReceipt()">PRINT RECEIPT</button>
+            <button class="btn btn-manage" onclick="toggleInventory(true)">+ MANAGE INVENTORY</button>
+        </div>
+        
+        <div class="item-list" id="cart-display">
+            </div>
+        
+        <button onclick="clearCart()" style="background: none; color: #ff4444; border: none; padding: 15px; cursor: pointer;">Clear Transaction</button>
+    </div>
+</div>
+
+<div id="inventory-panel">
+    <h3>Product Management</h3>
+    <p style="color: #888; font-size: 13px;">Click "Capture" then scan a product to auto-fill the barcode.</p>
+    
+    <div style="display: flex; gap: 5px; align-items: center;">
+        <input type="text" id="new-barcode" placeholder="Barcode ID">
+        <button onclick="enableCaptureMode()" style="background: var(--blue); color: white; padding: 12px; border-radius: 8px; border: none; cursor: pointer;">Capture</button>
+    </div>
+    
+    <input type="text" id="new-name" placeholder="Product Name">
+    <input type="number" id="new-price" placeholder="Price (PHP)">
+    
+    <button class="btn btn-save" onclick="saveProduct()">SAVE PRODUCT</button>
+    <button class="btn" onclick="toggleInventory(false)" style="background: #333; color: white;">CLOSE</button>
+    
+    <hr style="margin: 25px 0; border: 0; border-top: 1px solid #444;">
+    <div id="inv-list" style="overflow-y: auto; max-height: 250px; font-size: 13px; color: #aaa;"></div>
+</div>
+
+<div id="print-area" style="display: none; font-family: monospace; padding: 20px; color: black;">
+    <center><h2>STORE RECEIPT</h2></center>
+    <div id="receipt-items"></div>
+    <hr>
+    <h3 id="receipt-total" style="text-align: right;"></h3>
+</div>
+
+<script>
+    let db = JSON.parse(localStorage.getItem('storeDB')) || {};
+    let cart = [];
+    let isCaptureMode = false;
+    const php = new Intl.NumberFormat('en-PH', { style: 'currency', currency: 'PHP' });
+
+    // UI Controls
+    function toggleInventory(show) {
+        document.getElementById('inventory-panel').classList.toggle('open', show);
+        if(!show) isCaptureMode = false;
+        refreshInvList();
+    }
+
+    function enableCaptureMode() {
+        isCaptureMode = true;
+        updateModeUI();
+        alert("Point camera at a barcode to capture.");
+    }
+
+    function updateModeUI() {
+        const ind = document.getElementById('mode-indicator');
+        if (isCaptureMode) {
+            ind.innerText = "Capture Mode";
+            ind.className = "mode-badge mode-capture";
+        } else {
+            ind.innerText = "Checkout Mode";
+            ind.className = "mode-badge mode-checkout";
+        }
+    }
+
+    // Logic
+    function playBeep() {
+        const ctx = new (window.AudioContext || window.webkitAudioContext)();
+        const o = ctx.createOscillator();
+        const g = ctx.createGain();
+        o.frequency.setValueAtTime(1000, ctx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.1);
+        o.connect(g); g.connect(ctx.destination);
+        o.start(); o.stop(ctx.currentTime + 0.1);
+    }
+
+    function onScanSuccess(code) {
+        if (isCaptureMode) {
+            document.getElementById('new-barcode').value = code;
+            playBeep();
+            isCaptureMode = false;
+            updateModeUI();
+            return;
+        }
+
+        const item = db[code];
+        if (item) {
+            playBeep();
+            cart.push({ ...item, code });
+            updateCartUI();
+            scanner.pause();
+            setTimeout(() => scanner.resume(), 1200);
+        }
+    }
+
+    function saveProduct() {
+        const bc = document.getElementById('new-barcode').value;
+        const nm = document.getElementById('new-name').value;
+        const pr = document.getElementById('new-price').value;
+        if(bc && nm && pr) {
+            db[bc] = { name: nm, price: parseFloat(pr) };
+            localStorage.setItem('storeDB', JSON.stringify(db));
+            alert("Saved!");
+            document.getElementById('new-barcode').value = "";
+            document.getElementById('new-name').value = "";
+            document.getElementById('new-price').value = "";
+            refreshInvList();
+        }
+    }
+
+    function updateCartUI() {
+        const div = document.getElementById('cart-display');
+        div.innerHTML = "";
+        let total = 0;
+        cart.forEach(i => {
+            total += i.price;
+            div.innerHTML += `<div class="item-row">
+                <div><b>${i.name}</b><br><small style="color:#777">${i.code}</small></div>
+                <div>${php.format(i.price)}</div>
+            </div>`;
+        });
+        document.getElementById('grand-total').innerText = php.format(total);
+    }
+
+    function refreshInvList() {
+        const list = document.getElementById('inv-list');
+        list.innerHTML = Object.keys(db).map(k => `<div>${db[k].name} - ${php.format(db[k].price)}</div>`).join('');
+    }
+
+    function printReceipt() {
+        if (cart.length === 0) return;
+        const itemsDiv = document.getElementById('receipt-items');
+        itemsDiv.innerHTML = cart.map(i => `<div>${i.name} <span style="float:right">${php.format(i.price)}</span></div>`).join('');
+        document.getElementById('receipt-total').innerText = "Total: " + document.getElementById('grand-total').innerText;
+        window.print();
+        clearCart();
+    }
+
+    function clearCart() { cart = []; updateCartUI(); }
+
+    const scanner = new Html5QrcodeScanner("reader", { 
+        fps: 20, 
+        qrbox: { width: 300, height: 180 },
+        aspectRatio: 1.0 
+    });
+    scanner.render(onScanSuccess);
+</script>
+</body>
+</html>
